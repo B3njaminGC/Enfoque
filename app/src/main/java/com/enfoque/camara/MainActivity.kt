@@ -232,6 +232,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
     private var lastHistogramMs = 0L
     private var countdownRunnable: Runnable? = null
     private var busy = false
+    private var burstLock = false
+    private var shutter180 = false
 
     private val hideInfo = Runnable { infoText.visibility = View.GONE }
     private val hideEv = Runnable { if (mode != Mode.PRO) evRow.visibility = View.GONE }
@@ -634,6 +636,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
     }
 
     private fun stopEngine() {
+        shutter180 = false
         pendingOpen?.let { main.removeCallbacks(it) }
         pendingOpen = null
         val e = engine ?: return
@@ -665,7 +668,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         } * 1_000_000
         val mult = listOf(0.7, 1.0, 1.5)[prefs.videoBitrateLevel.coerceIn(0, 2)] * (if (fps == 60) 1.5 else 1.0)
         val audio = if (hasPerm(Manifest.permission.RECORD_AUDIO)) AudioSetup.build(this, prefs) else null
-        return VideoConfig(size, prev, fps, (base * mult).toInt(), prefs.hevc, prefs.stabilization, prefs.antibanding50, audio)
+        return VideoConfig(size, prev, fps, (base * mult).toInt(), prefs.hevc, prefs.stabilization, prefs.antibanding50, audio, prefs.flatProfile)
     }
 
     /** Hacia dónde queda "arriba" en el archivo: Shorts siempre vertical, YouTube siempre horizontal. */
@@ -824,8 +827,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         return try { em.isExtensionAvailable(lens.selector, ext) } catch (e: Exception) { false }
     }
 
+    private fun burstMode(): BurstMode =
+        if (mode == Mode.PHOTO) BurstMode.values().getOrElse(prefs.photoProc) { BurstMode.NONE } else BurstMode.NONE
+
     private fun desiredExtension(lens: Lens): Int? =
-        if (mode == Mode.PHOTO && hdrOn && isExtAvailable(lens, ExtensionMode.HDR)) ExtensionMode.HDR else null
+        if (mode == Mode.PHOTO && burstMode() == BurstMode.NONE && hdrOn && isExtAvailable(lens, ExtensionMode.HDR)) ExtensionMode.HDR else null
 
     private fun bindCamera() {
         if (!isPhotoMode()) return
@@ -842,12 +848,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         if (lens.physicalId != null) supportedFormats = listOf(ImageCapture.OUTPUT_FORMAT_JPEG)
 
         val ext = desiredExtension(lens)
-        val wantFormat = if (ext == null && prefs.photoFormat in supportedFormats) prefs.photoFormat else ImageCapture.OUTPUT_FORMAT_JPEG
+        val wantFormat = if (burstMode() == BurstMode.NONE && ext == null && prefs.photoFormat in supportedFormats) prefs.photoFormat else ImageCapture.OUTPUT_FORMAT_JPEG
         val jpeg = ImageCapture.OUTPUT_FORMAT_JPEG
+        val maxRes = prefs.maxRes && burstMode() == BurstMode.NONE
         val attempts = listOf(
-            BindCfg(ext, prefs.histogram, wantFormat, prefs.maxRes),
-            BindCfg(ext, false, wantFormat, prefs.maxRes),
-            BindCfg(ext, false, jpeg, prefs.maxRes),
+            BindCfg(ext, prefs.histogram, wantFormat, maxRes),
+            BindCfg(ext, false, wantFormat, maxRes),
+            BindCfg(ext, false, jpeg, maxRes),
             BindCfg(ext, false, jpeg, false),
             BindCfg(null, false, jpeg, false)
         ).distinct()
@@ -900,10 +907,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         } else {
             capSel.setResolutionStrategy(ResolutionStrategy(Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
         }
-        val quality = mode == Mode.PRO || !prefs.fastShutter
+        val quality = burstMode() == BurstMode.NONE && (mode == Mode.PRO || !prefs.fastShutter)
         val ib = ImageCapture.Builder()
             .setCaptureMode(if (quality) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setFlashMode(if (useFront) ImageCapture.FLASH_MODE_OFF else flashMode)
+            .setFlashMode(if (useFront || burstMode() != BurstMode.NONE) ImageCapture.FLASH_MODE_OFF else flashMode)
             .setResolutionSelector(capSel.build())
             .setJpegQuality(prefs.jpegQuality)
             .setTargetRotation(surfaceRotation)
@@ -1002,6 +1009,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
                 b.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, f)
             }
             if (proWbIndex > 0) b.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, WB_MODES[proWbIndex].first)
+        }
+        if (burstLock) {
+            b.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+            b.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
         }
         if (prefs.antibanding50) {
             b.setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ)
@@ -1188,6 +1199,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         val timer = if (timerSec > 0) " · ${timerSec}s" else ""
         statusText.text = when {
             isPhotoMode() -> "$mpLabel · ${if (prefs.ratio169) "16:9" else "4:3"}" +
+                (if (burstMode() != BurstMode.NONE) " · ${burstMode().label}" else "") +
                 (if (boundFormat != ImageCapture.OUTPUT_FORMAT_JPEG) " · ${formatLabel(boundFormat)}" else "") + timer
             isVideoMode() -> videoLabel() + (if (lookLocked) " · fijo" else "") + timer
             else -> micShort() + timer
@@ -1224,12 +1236,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
             prompterActive(), onLong = { editPrompter() }) { togglePrompterQuick() }
         when {
             isPhotoMode() -> {
+                if (mode == Mode.PHOTO) {
+                    val bm = burstMode()
+                    t += Tile(if (bm == BurstMode.NIGHT) R.drawable.ic_noise else R.drawable.ic_auto, "Procesado", bm.label, bm != BurstMode.NONE) {
+                        prefs.photoProc = (prefs.photoProc + 1) % BurstMode.values().size
+                        showInfo(when (burstMode()) {
+                            BurstMode.HDR -> "HDR+: 6 fotos fusionadas, para contraluz y día a día"
+                            BurstMode.NIGHT -> "Noche: 9 fotos fusionadas, apoyá el celu si podés"
+                            else -> "Normal: una sola foto, instantánea"
+                        }, 3500)
+                        bindCamera(); refreshTopChips()
+                    }
+                }
                 t += Tile(R.drawable.ic_ratio, "Proporción", if (prefs.ratio169) "16:9" else "4:3", false) {
                     prefs.ratio169 = !prefs.ratio169
                     applyRatio(); bindCamera(); refreshTopChips()
                 }
-                t += Tile(R.drawable.ic_resolution, "Resolución", if (prefs.maxRes) "108MP" else "12MP", prefs.maxRes) {
-                    prefs.maxRes = !prefs.maxRes
+                t += Tile(R.drawable.ic_resolution, "Resolución", if (prefs.maxRes && burstMode() == BurstMode.NONE) "108MP" else "12MP", prefs.maxRes && burstMode() == BurstMode.NONE) {
+                    if (burstMode() != BurstMode.NONE) { prefs.photoProc = 0; prefs.maxRes = true } else prefs.maxRes = !prefs.maxRes
                     showInfo(if (prefs.maxRes) "108MP: más detalle con buena luz" else "12MP: mejor con poca luz y menos ruido")
                     bindCamera()
                 }
@@ -1238,7 +1262,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
                     t += Tile(R.drawable.ic_format, "Formato", formatLabel(boundFormat), boundFormat != ImageCapture.OUTPUT_FORMAT_JPEG) { cycleFormat() }
                 }
                 val lens = currentLens
-                if (mode == Mode.PHOTO && lens != null && isExtAvailable(lens, ExtensionMode.HDR)) {
+                if (mode == Mode.PHOTO && burstMode() == BurstMode.NONE && lens != null && isExtAvailable(lens, ExtensionMode.HDR)) {
                     t += Tile(R.drawable.ic_hdr, "HDR", if (hdrOn) "Sí" else "No", hdrOn) { hdrOn = !hdrOn; bindCamera(); refreshTopChips() }
                 }
                 t += Tile(R.drawable.ic_grid, "Cuadrícula", if (prefs.grid) "Sí" else "No", prefs.grid) {
@@ -1253,6 +1277,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
                 t += timerTile
                 t += prompterTile
                 t += Tile(if (lookLocked) R.drawable.ic_lock else R.drawable.ic_unlock, "Look", if (lookLocked) "Fijo" else "Auto", lookLocked) { toggleLook() }
+                t += Tile(R.drawable.ic_film, "Perfil", if (prefs.flatProfile) "Plano" else "Normal", prefs.flatProfile) {
+                    if (!isRecording()) {
+                        prefs.flatProfile = !prefs.flatProfile
+                        if (prefs.flatProfile) showInfo("Perfil plano: se ve lavado, se colorea al editar", 3500)
+                        afterVideoChange()
+                    }
+                }
+                t += Tile(R.drawable.ic_speed, "Obturador", if (shutter180) "Cine 180°" else "Auto", shutter180) { toggleShutter180() }
                 t += Tile(R.drawable.ic_guides, "Guías", if (prefs.guides) "Sí" else "No", prefs.guides) {
                     prefs.guides = !prefs.guides
                     guideOverlay.showZones = prefs.guides
@@ -1331,6 +1363,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
         quickPanel.animate().cancel()
         quickPanel.animate().alpha(0f).translationY(-Ui.dp(this, 12f).toFloat()).setDuration(150)
             .withEndAction { quickPanel.visibility = View.GONE }.start()
+    }
+
+    private fun toggleShutter180() {
+        val e = engine ?: return
+        val on = !shutter180
+        val msg = e.setShutter180(on)
+        shutter180 = on && msg == null
+        showInfo(msg ?: if (on) "Obturador de cine fijo. Si cambia la luz, apagalo y prendelo" else "Exposición automática", 4000)
+        refreshTopChips()
     }
 
     private fun cycleVideoQuality() {
@@ -1653,8 +1694,87 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
             .build()
     }
 
+    /** Ráfaga propia: exposición y blancos fijos, N disparos y fusión en el celu. */
+    private fun takeBurst(ic: ImageCapture, bm: BurstMode) {
+        val cam = camera ?: return
+        val es = cam.cameraInfo.exposureState
+        val userEv = es.exposureCompensationIndex
+        val step = es.exposureCompensationStep.toFloat()
+        if (es.isExposureCompensationSupported && step > 0f && bm.ev != 0f) {
+            val r = es.exposureCompensationRange
+            cam.cameraControl.setExposureCompensationIndex((userEv + (bm.ev / step).roundToInt()).coerceIn(r.lower, r.upper))
+        }
+        ic.targetRotation = surfaceRotation
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val mirror = useFront && prefs.mirrorFront
+        val shots = ArrayList<ByteArray>()
+        var rotation = 0
+        setBusy(true, "Mantené el celu quieto…")
+
+        fun restore() {
+            burstLock = false
+            applyCaptureOptions()
+            if (bm.ev != 0f && es.isExposureCompensationSupported) cam.cameraControl.setExposureCompensationIndex(userEv)
+        }
+
+        fun fail(msg: String) {
+            restore()
+            setBusy(false, null)
+            showInfo(msg, 5000)
+        }
+
+        fun process() {
+            restore()
+            showInfo("Procesando ${bm.label}…", 60_000)
+            cameraExecutor.execute {
+                try {
+                    var shown = 0
+                    val uri = PhotoBurst.process(applicationContext, shots, rotation, mirror, bm, prefs.jpegQuality, ALBUM, stamp) { p ->
+                        if (p >= shown + 10) { shown = p; runOnUiThread { showInfo("Procesando ${bm.label}… $p%", 60_000) } }
+                    }
+                    runOnUiThread { setBusy(false, null); setLast(uri, false); showInfo("${bm.label} guardada") }
+                } catch (e: Throwable) {
+                    Log.e(TAG, "ráfaga", e)
+                    runOnUiThread { setBusy(false, null); showInfo("No se pudo procesar la ráfaga: ${e.message}", 5000) }
+                }
+            }
+        }
+
+        fun shoot() {
+            ic.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val buf = image.planes[0].buffer
+                    shots.add(ByteArray(buf.remaining()).also { buf.get(it) })
+                    rotation = image.imageInfo.rotationDegrees
+                    image.close()
+                    shutterFeedbackLight(shots.size)
+                    if (shots.size < bm.frames) shoot() else process()
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    Log.e(TAG, "ráfaga", exception)
+                    if (shots.size >= 3) process() else fail("Falló la ráfaga: ${exception.message}")
+                }
+            })
+        }
+
+        shutterFeedback()
+        // Dejamos que la exposición se acomode antes de bloquearla.
+        main.postDelayed({
+            burstLock = true
+            applyCaptureOptions()
+            main.postDelayed({ shoot() }, 150)
+        }, 450)
+    }
+
+    private fun shutterFeedbackLight(n: Int) {
+        showInfo("Mantené el celu quieto… $n", 60_000)
+    }
+
     private fun takePhoto() {
         val ic = imageCapture ?: return
+        val bm = burstMode()
+        if (bm != BurstMode.NONE) { takeBurst(ic, bm); return }
         ic.targetRotation = surfaceRotation
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val slow = (proShutterNs ?: 0L) >= 250_000_000L

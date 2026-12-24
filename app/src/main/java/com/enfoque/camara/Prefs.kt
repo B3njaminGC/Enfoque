@@ -27,6 +27,12 @@ class Prefs(context: Context) {
     var photoFormat: Int get() = int("photoFormat", 0); set(v) = setInt("photoFormat", v)
     var mirrorFront: Boolean get() = bool("mirrorFront", true); set(v) = setBool("mirrorFront", v)
 
+    /** 0 = normal, 1 = HDR+ (ráfaga), 2 = Noche (ráfaga) */
+    var photoProc: Int get() = int("photoProc", 1); set(v) = setInt("photoProc", v)
+
+    // ---- Video pro ----
+    var flatProfile: Boolean get() = bool("flatProfile", false); set(v) = setBool("flatProfile", v)
+
     // ---- General ----
     var grid: Boolean get() = bool("grid", true); set(v) = setBool("grid", v)
     var level: Boolean get() = bool("level", true); set(v) = setBool("level", v)

@@ -36,3 +36,7 @@ y arrastralo para moverlo. Funciona en YOUTUBE, SHORTS y VOZ. Mantené apretado 
 3. Bajá **Enfoque-APK** e instalalo. Si tenías la versión 1, se instala encima.
 
 Si sale en rojo, abrí el paso "Compilar", copiá el error y pasámelo.
+
+## 3.0: procesado propio
+- **HDR+** (6 fotos a -1 EV, alineadas y fusionadas) y **Noche** (9 fotos). Trabaja sobre JPG a 12MP, no sobre RAW.
+- **Video:** perfil plano (si el celu lo permite) y obturador de cine fijo.

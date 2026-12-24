@@ -14,6 +14,7 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.TonemapCurve
 import android.media.MediaCodec
 import android.media.MediaRecorder
 import android.net.Uri
@@ -35,6 +36,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
@@ -46,7 +48,8 @@ data class VideoConfig(
     val hevc: Boolean,
     val stabilization: Boolean,
     val antibanding50: Boolean,
-    val audio: AudioConfig?
+    val audio: AudioConfig?,
+    val flatProfile: Boolean = false
 ) {
     val label: String
         get() {
@@ -99,6 +102,9 @@ class VideoEngine(private val context: Context, private val listener: Listener) 
     @Volatile var isPaused = false; private set
     @Volatile private var closed = false
     @Volatile private var lastFocusDist = 0f
+    @Volatile private var lastIso = 0
+    @Volatile private var lastExposure = 0L
+    private var manualExposure: Pair<Int, Long>? = null
 
     private var zoom = 1f
     private var lookLocked = false
@@ -241,6 +247,10 @@ class VideoEngine(private val context: Context, private val listener: Listener) 
 
     private val captureCb = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (manualExposure == null) {
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
+            }
             if (!lookLocked) result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { lastFocusDist = it }
         }
     }
@@ -266,6 +276,16 @@ class VideoEngine(private val context: Context, private val listener: Listener) 
             if (torch) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
             b.set(CaptureRequest.CONTROL_AE_LOCK, lookLocked)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, lookLocked)
+            manualExposure?.let { (iso, exp) ->
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / cfg.fps)
+            }
+            if (cfg.flatProfile) flatCurve()?.let {
+                b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                b.set(CaptureRequest.TONEMAP_CURVE, it)
+            }
             val region = afRegion
             if (lookLocked && lens.minFocusDistance > 0f) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
@@ -281,6 +301,44 @@ class VideoEngine(private val context: Context, private val listener: Listener) 
         } catch (e: Exception) {
             Log.w(TAG, "repeating", e)
         }
+    }
+
+    /** Curva suave que levanta sombras y comprime luces, para corregir color después. */
+    private fun flatCurve(): TonemapCurve? {
+        val modes = lens.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: return null
+        if (!modes.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)) return null
+        val max = lens.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: return null
+        val n = min(max, 32)
+        if (n < 2) return null
+        val pts = FloatArray(n * 2)
+        for (i in 0 until n) {
+            val x = i / (n - 1f)
+            pts[i * 2] = x
+            pts[i * 2 + 1] = (ln(1f + 30f * x) / ln(31f)).coerceIn(0f, 1f) * 0.9f + x * 0.1f
+        }
+        return TonemapCurve(pts, pts, pts)
+    }
+
+    val supportsFlat: Boolean get() = flatCurve() != null
+
+    /**
+     * Fija la velocidad de obturación "de cine" (cerca de 180°) compensando con el ISO.
+     * Devuelve un aviso si no se puede.
+     */
+    fun setShutter180(on: Boolean): String? {
+        if (!on) { manualExposure = null; handler.post { updateRepeating() }; return null }
+        if (!lens.manualSensor) return "Este lente no permite velocidad manual"
+        val isoR = lens.isoRange
+        val expR = lens.exposureRange
+        if (isoR == null || expR == null || lastIso <= 0 || lastExposure <= 0L) return "Esperá un segundo y probá de nuevo"
+        // Con luz de 50 Hz, 1/50 y 1/100 no parpadean.
+        val target = if (cfg.antibanding50) { if (cfg.fps > 30) 10_000_000L else 20_000_000L } else 1_000_000_000L / (cfg.fps * 2L)
+        val exp = target.coerceIn(expR.lower, expR.upper)
+        val iso = (lastIso.toDouble() * lastExposure / exp).toInt()
+        if (iso < isoR.lower * 0.7) return "Hay demasiada luz para obturador de cine sin filtro ND"
+        manualExposure = iso.coerceIn(isoR.lower, isoR.upper) to exp
+        handler.post { updateRepeating() }
+        return null
     }
 
     /** Devuelve el zoom aplicado. */

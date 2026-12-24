@@ -162,6 +162,8 @@ class SettingsActivity : AppCompatActivity() {
                 listOf("Liviana", "Alta", "Máxima"), prefs.videoBitrateLevel.coerceIn(0, 2)) { prefs.videoBitrateLevel = it },
             Ui.segmentedRow(this, R.drawable.ic_film, "Formato del archivo", "H.264 anda en todos lados · HEVC pesa la mitad",
                 listOf("H.264", "HEVC"), if (prefs.hevc) 1 else 0) { prefs.hevc = it == 1 },
+            Ui.toggleRow(this, R.drawable.ic_film, "Perfil plano", "Imagen lavada para darle color al editar (si el celu lo permite)",
+                prefs.flatProfile) { prefs.flatProfile = it },
             Ui.toggleRow(this, R.drawable.ic_stabilize, "Estabilización", "Electrónica + óptica, para grabar caminando",
                 prefs.stabilization) { prefs.stabilization = it },
             Ui.toggleRow(this, R.drawable.ic_flicker, "Antiparpadeo 50 Hz", "Saca las rayas que hacen las luces de casa",
@@ -299,6 +301,8 @@ class SettingsActivity : AppCompatActivity() {
         column.addView(Ui.sectionTitle(this, "Foto", R.drawable.ic_camera))
         val jpg = listOf(85, 95, 100)
         addCard(
+            Ui.segmentedRow(this, R.drawable.ic_auto, "Procesado", "HDR+ fusiona 6 fotos; Noche, 9. Usan 12MP y JPG",
+                listOf("Normal", "HDR+", "Noche"), prefs.photoProc.coerceIn(0, 2)) { prefs.photoProc = it },
             Ui.segmentedRow(this, R.drawable.ic_resolution, "Resolución", "12MP junta píxeles: mejor de noche. 108MP: más detalle con sol",
                 listOf("12MP", "108MP"), if (prefs.maxRes) 1 else 0) { prefs.maxRes = it == 1 },
             Ui.segmentedRow(this, R.drawable.ic_auto, "Prioridad", null,
