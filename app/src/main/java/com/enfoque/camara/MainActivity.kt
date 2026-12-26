@@ -233,6 +233,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
     private var countdownRunnable: Runnable? = null
     private var busy = false
     private var burstLock = false
+    @Volatile private var processingBurst = false
+    private val burstExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var shutter180 = false
 
     private val hideInfo = Runnable { infoText.visibility = View.GONE }
@@ -908,8 +910,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
             capSel.setResolutionStrategy(ResolutionStrategy(Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
         }
         val quality = burstMode() == BurstMode.NONE && (mode == Mode.PRO || !prefs.fastShutter)
+        // Normal = instantánea: con "zero shutter lag" se guarda el cuadro del momento en que tocaste.
+        val zsl = mode == Mode.PHOTO && burstMode() == BurstMode.NONE && !cfg.maxRes && cfg.ext == null &&
+            cfg.format == ImageCapture.OUTPUT_FORMAT_JPEG && flashMode == ImageCapture.FLASH_MODE_OFF &&
+            lens.physicalId == null && lens.cameraInfo.isZslSupported
         val ib = ImageCapture.Builder()
-            .setCaptureMode(if (quality) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(
+                if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+                else if (quality) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            )
             .setFlashMode(if (useFront || burstMode() != BurstMode.NONE) ImageCapture.FLASH_MODE_OFF else flashMode)
             .setResolutionSelector(capSel.build())
             .setJpegQuality(prefs.jpegQuality)
@@ -1241,7 +1251,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
                     t += Tile(if (bm == BurstMode.NIGHT) R.drawable.ic_noise else R.drawable.ic_auto, "Procesado", bm.label, bm != BurstMode.NONE) {
                         prefs.photoProc = (prefs.photoProc + 1) % BurstMode.values().size
                         showInfo(when (burstMode()) {
-                            BurstMode.HDR -> "HDR+: 6 fotos fusionadas, para contraluz y día a día"
+                            BurstMode.HDR -> "HDR+: tarda unos segundos, para escenas quietas"
                             BurstMode.NIGHT -> "Noche: 9 fotos fusionadas, apoyá el celu si podés"
                             else -> "Normal: una sola foto, instantánea"
                         }, 3500)
@@ -1725,17 +1735,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
 
         fun process() {
             restore()
-            showInfo("Procesando ${bm.label}…", 60_000)
-            cameraExecutor.execute {
+            processingBurst = true
+            setBusy(false, null)
+            showInfo("Procesando ${bm.label}… podés seguir sacando", 60_000)
+            burstExecutor.execute {
                 try {
                     var shown = 0
                     val uri = PhotoBurst.process(applicationContext, shots, rotation, mirror, bm, prefs.jpegQuality, ALBUM, stamp) { p ->
-                        if (p >= shown + 10) { shown = p; runOnUiThread { showInfo("Procesando ${bm.label}… $p%", 60_000) } }
+                        if (p >= shown + 10) { shown = p; runOnUiThread { showInfo("Procesando ${bm.label}… $p% · podés seguir sacando", 60_000) } }
                     }
-                    runOnUiThread { setBusy(false, null); setLast(uri, false); showInfo("${bm.label} guardada") }
+                    runOnUiThread { processingBurst = false; setLast(uri, false); showInfo("${bm.label} guardada") }
                 } catch (e: Throwable) {
                     Log.e(TAG, "ráfaga", e)
-                    runOnUiThread { setBusy(false, null); showInfo("No se pudo procesar la ráfaga: ${e.message}", 5000) }
+                    try { saveSingle(shots.first(), rotation, mirror, stamp) } catch (x: Throwable) { Log.e(TAG, "rescate", x) }
+                    runOnUiThread { processingBurst = false; showInfo("No se pudo procesar la ráfaga: ${e.message}", 5000) }
                 }
             }
         }
@@ -1764,7 +1777,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
             burstLock = true
             applyCaptureOptions()
             main.postDelayed({ shoot() }, 150)
-        }, 450)
+        }, if (bm.ev != 0f) 300L else 0L)
+    }
+
+    private fun saveSingle(jpeg: ByteArray, rotation: Int, mirror: Boolean, stamp: String) {
+        PhotoBurst.process(applicationContext, listOf(jpeg), rotation, mirror, BurstMode.NONE, prefs.jpegQuality, ALBUM, stamp) { }
     }
 
     private fun shutterFeedbackLight(n: Int) {
@@ -1774,7 +1791,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, SurfaceHolder.Cal
     private fun takePhoto() {
         val ic = imageCapture ?: return
         val bm = burstMode()
-        if (bm != BurstMode.NONE) { takeBurst(ic, bm); return }
+        if (bm != BurstMode.NONE && !processingBurst) { takeBurst(ic, bm); return }
         ic.targetRotation = surfaceRotation
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val slow = (proShutterNs ?: 0L) >= 250_000_000L

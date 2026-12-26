@@ -22,13 +22,13 @@ class Prefs(context: Context) {
     /** true = máxima resolución del sensor (108MP). false = 12MP con binning. */
     var maxRes: Boolean get() = bool("maxRes", false); set(v) = setBool("maxRes", v)
     var ratio169: Boolean get() = bool("ratio169", false); set(v) = setBool("ratio169", v)
-    var fastShutter: Boolean get() = bool("fastShutter", false); set(v) = setBool("fastShutter", v)
+    var fastShutter: Boolean get() = bool("fastShutter", true); set(v) = setBool("fastShutter", v)
     var jpegQuality: Int get() = int("jpegQuality", 95); set(v) = setInt("jpegQuality", v)
     var photoFormat: Int get() = int("photoFormat", 0); set(v) = setInt("photoFormat", v)
     var mirrorFront: Boolean get() = bool("mirrorFront", true); set(v) = setBool("mirrorFront", v)
 
     /** 0 = normal, 1 = HDR+ (ráfaga), 2 = Noche (ráfaga) */
-    var photoProc: Int get() = int("photoProc", 1); set(v) = setInt("photoProc", v)
+    var photoProc: Int get() = int("photoProc2", 0); set(v) = setInt("photoProc2", v)
 
     // ---- Video pro ----
     var flatProfile: Boolean get() = bool("flatProfile", false); set(v) = setBool("flatProfile", v)

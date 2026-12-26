@@ -301,7 +301,7 @@ class SettingsActivity : AppCompatActivity() {
         column.addView(Ui.sectionTitle(this, "Foto", R.drawable.ic_camera))
         val jpg = listOf(85, 95, 100)
         addCard(
-            Ui.segmentedRow(this, R.drawable.ic_auto, "Procesado", "HDR+ fusiona 6 fotos; Noche, 9. Usan 12MP y JPG",
+            Ui.segmentedRow(this, R.drawable.ic_auto, "Procesado", "Normal es instantánea. HDR+ y Noche: solo con la escena quieta",
                 listOf("Normal", "HDR+", "Noche"), prefs.photoProc.coerceIn(0, 2)) { prefs.photoProc = it },
             Ui.segmentedRow(this, R.drawable.ic_resolution, "Resolución", "12MP junta píxeles: mejor de noche. 108MP: más detalle con sol",
                 listOf("12MP", "108MP"), if (prefs.maxRes) 1 else 0) { prefs.maxRes = it == 1 },
